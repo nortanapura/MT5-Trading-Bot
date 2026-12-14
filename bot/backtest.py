@@ -1,0 +1,277 @@
+"""Portfolio backtester using the SAME strategy + risk code as the live bot.
+
+Examples:
+  python -m bot.backtest --source synthetic          # try it anywhere, fake data
+  python -m bot.backtest --source csv --dir data     # data/SPXUSD.csv etc (see README)
+  python -m bot.backtest --source mt5                # pulls history from your MT5 terminal (Windows)
+
+Simplifications (be aware): P&L is in "price x units" (assumes USD-quoted CFDs, no swap/financing,
+no commission), stops are checked against candle high/low, and a stop that gaps is filled at the open.
+"""
+import argparse
+import os
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+import config
+from bot import risk_manager
+from bot.indicators import atr
+from bot.strategies import make_strategy
+
+WINDOW = config.LOOKBACK_BARS
+
+
+@dataclass
+class Trade:
+    name: str
+    direction: str
+    entry_time: pd.Timestamp
+    entry: float
+    units: float
+    sl: float
+    exit_time: pd.Timestamp = None
+    exit: float = None
+    pnl: float = 0.0
+
+
+def _fill(price: float, direction: str, opening: bool, slip: float) -> float:
+    """Slippage always hurts: buy higher, sell lower."""
+    buying = (direction == "long") == opening
+    return price * (1 + slip) if buying else price * (1 - slip)
+
+
+def run_backtest(data: dict, start_equity=config.BACKTEST_START_EQUITY,
+                 slippage=config.BACKTEST_SLIPPAGE, instruments=None):
+    instruments = instruments or [i for i in config.INSTRUMENTS if i.name in data]
+    strategies = {i.name: make_strategy(i.strategy, i.params) for i in instruments}
+    tf_min = config.TIMEFRAME_MINUTES
+
+    # One event per candle close, across all instruments, in time order.
+    events = []
+    for inst in instruments:
+        df = data[inst.name]
+        start = strategies[inst.name].min_bars
+        close_times = df.index + pd.Timedelta(minutes=tf_min[inst.timeframe])
+        events += [(close_times[i], inst.name, i) for i in range(start, len(df))]
+    events.sort(key=lambda e: e[0])
+
+    cash, peak, halted = start_equity, start_equity, False
+    open_pos: dict = {}
+    last_price: dict = {}
+    trades: list = []
+    curve = []
+    inst_by_name = {i.name: i for i in instruments}
+
+    def mark_equity():
+        eq = cash
+        for n, t in open_pos.items():
+            d = 1 if t.direction == "long" else -1
+            eq += d * t.units * (last_price[n] - t.entry)
+        return eq
+
+    def close(name, time, price):
+        nonlocal cash
+        t = open_pos.pop(name)
+        t.exit_time, t.exit = time, _fill(price, t.direction, False, slippage)
+        d = 1 if t.direction == "long" else -1
+        t.pnl = d * t.units * (t.exit - t.entry)
+        cash += t.pnl
+        trades.append(t)
+
+    for ts, name, i in events:
+        if halted:
+            break
+        inst, strat, df = inst_by_name[name], strategies[name], data[name]
+        bar = df.iloc[i]
+        last_price[name] = bar["close"]
+
+        # 1) did the hard/trailing stop get hit inside this candle?
+        t = open_pos.get(name)
+        if t:
+            if t.direction == "long" and bar["low"] <= t.sl:
+                close(name, ts, min(bar["open"], t.sl))
+            elif t.direction == "short" and bar["high"] >= t.sl:
+                close(name, ts, max(bar["open"], t.sl))
+
+        window = df.iloc[max(0, i - WINDOW + 1): i + 1]
+        atr_val = atr(window, config.ATR_PERIOD).iloc[-1]
+        close_px = bar["close"]
+        t = open_pos.get(name)
+        direction = t.direction if t else None
+        sig = strat.signal(window, direction)
+
+        if t and sig.exit:
+            close(name, ts, close_px)
+            t = None
+        elif t and strat.trail_atr and atr_val == atr_val:
+            t.sl = risk_manager.trail_stop(t.direction, t.sl, close_px, atr_val, float(strat.trail_atr))
+
+        if t is None and sig.enter and atr_val == atr_val and atr_val > 0:
+            dirs = {n: p.direction for n, p in open_pos.items()}
+            if not risk_manager.correlation_blocked(name, sig.enter, dirs):
+                equity = mark_equity()
+                dist = risk_manager.stop_distance(atr_val, strat.sl_atr)
+                entry = _fill(close_px, sig.enter, True, slippage)
+                units = risk_manager.units_for_risk(equity, dist, price=entry)
+                if units > 0:
+                    open_pos[name] = Trade(name, sig.enter, ts, entry, units,
+                                           risk_manager.stop_price(sig.enter, entry, dist))
+
+        equity = mark_equity()
+        peak = max(peak, equity)
+        curve.append((ts, equity))
+        if risk_manager.breaker_tripped(equity, peak):
+            for n in list(open_pos):
+                close(n, ts, last_price[n])
+            halted = True
+            curve.append((ts, mark_equity()))
+
+    # close anything still open at the end so it counts in the stats
+    if events:
+        for n in list(open_pos):
+            close(n, events[-1][0], last_price[n])
+        curve.append((events[-1][0], cash))
+
+    equity_curve = pd.Series({t: e for t, e in curve})
+    equity_curve = equity_curve[~equity_curve.index.duplicated(keep="last")]
+    return trades, equity_curve, halted
+
+
+# ---------------------------------------------------------------------- statistics
+def _max_dd(eq: pd.Series) -> float:
+    if eq.empty:
+        return 0.0
+    return float(((eq - eq.cummax()) / eq.cummax()).min())
+
+
+def _sharpe(eq: pd.Series) -> float:
+    daily = eq.resample("1D").last().ffill().pct_change().dropna()
+    if len(daily) < 2 or daily.std() == 0:
+        return 0.0
+    return float(daily.mean() / daily.std() * np.sqrt(365))
+
+
+def summarize(trades, equity_curve, start_equity) -> pd.DataFrame:
+    rows = []
+    for name in sorted({t.name for t in trades}) + ["PORTFOLIO"]:
+        ts = trades if name == "PORTFOLIO" else [t for t in trades if t.name == name]
+        pnl = np.array([t.pnl for t in ts]) if ts else np.array([])
+        wins, losses = pnl[pnl > 0], pnl[pnl <= 0]
+        if name == "PORTFOLIO":
+            eq = equity_curve
+        else:  # per-instrument equity = start + cumulative pnl of that instrument's trades
+            s = pd.Series({t.exit_time: t.pnl for t in ts}).sort_index().cumsum() + start_equity
+            eq = pd.concat([pd.Series({equity_curve.index[0]: start_equity}), s])
+        rows.append({
+            "instrument": name, "trades": len(ts),
+            "win_rate_%": round(100 * len(wins) / len(ts), 1) if ts else 0,
+            "avg_win": round(wins.mean(), 2) if len(wins) else 0,
+            "avg_loss": round(losses.mean(), 2) if len(losses) else 0,
+            "profit_factor": round(wins.sum() / abs(losses.sum()), 2) if len(losses) and losses.sum() else float("nan"),
+            "max_dd_%": round(100 * _max_dd(eq), 1),
+            "sharpe": round(_sharpe(eq), 2),
+            "return_%": round(100 * pnl.sum() / start_equity, 1) if ts else 0,
+        })
+    return pd.DataFrame(rows)
+
+
+def print_report(trades, equity_curve, halted, start_equity):
+    table = summarize(trades, equity_curve, start_equity)
+    print(table.to_string(index=False))
+    if halted:
+        print("\n!! Circuit breaker (10% drawdown from peak) tripped during this backtest.")
+    for _, r in table.iterrows():
+        if r["sharpe"] < 0:
+            print(f"FLAG: {r['instrument']} has a negative Sharpe ratio")
+        if r["max_dd_%"] < -15:
+            print(f"FLAG: {r['instrument']} max drawdown {r['max_dd_%']}% exceeds 15% - adjust parameters")
+
+
+def save_plot(equity_curve, path="backtest_results.png"):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(figsize=(10, 4))
+    equity_curve.plot(ax=ax)
+    ax.set_title("Portfolio equity (backtest)")
+    ax.set_ylabel("Equity")
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    print(f"Saved {path}")
+
+
+# ---------------------------------------------------------------------- data sources
+def synthetic_data(months=config.BACKTEST_MONTHS, seed=1) -> dict:
+    """Random-walk candles with regime changes. ONLY for testing the code - proves nothing about profit."""
+    rng = np.random.default_rng(seed)
+    start = {"SPXUSD": 5800, "NASUSD": 20000, "BTCUSD": 90000, "XAUUSD": 2700, "XTIUSD": 70}
+    vol = {"SPXUSD": .0006, "NASUSD": .0008, "BTCUSD": .004, "XAUUSD": .0015, "XTIUSD": .002}
+    out = {}
+    for inst in config.INSTRUMENTS:
+        step = config.TIMEFRAME_MINUTES[inst.timeframe]
+        n = int(months * 30 * 24 * 60 / step) + config.LOOKBACK_BARS
+        idx = pd.date_range("2026-01-01", periods=n, freq=f"{step}min")
+        drift = np.repeat(rng.normal(0, vol[inst.name] * 0.15, n // 200 + 1), 200)[:n]
+        ret = drift + rng.normal(0, vol[inst.name], n)
+        close = start[inst.name] * np.exp(np.cumsum(ret))
+        open_ = np.r_[close[0], close[:-1]]
+        spread = np.abs(rng.normal(0, vol[inst.name] * 0.5, n)) * close
+        out[inst.name] = pd.DataFrame({
+            "open": open_, "high": np.maximum(open_, close) + spread,
+            "low": np.minimum(open_, close) - spread, "close": close,
+            "tick_volume": rng.integers(100, 1000, n) * (1 + 2 * (np.abs(ret) > 2 * vol[inst.name])),
+        }, index=idx)
+    return out
+
+
+def csv_data(folder: str) -> dict:
+    out = {}
+    for inst in config.INSTRUMENTS:
+        path = os.path.join(folder, f"{inst.name}.csv")
+        if not os.path.exists(path):
+            print(f"(skipping {inst.name}: {path} not found)")
+            continue
+        df = pd.read_csv(path, parse_dates=["time"]).set_index("time").sort_index()
+        if "tick_volume" not in df:
+            df["tick_volume"] = df.get("volume", 1)
+        out[inst.name] = df[["open", "high", "low", "close", "tick_volume"]]
+    return out
+
+
+def mt5_data(months=config.BACKTEST_MONTHS) -> dict:
+    from bot.mt5_client import MT5Client
+    client = MT5Client()
+    client.connect()
+    out = {}
+    try:
+        for inst in config.INSTRUMENTS:
+            client.ensure_symbol(inst.symbol)
+            step = config.TIMEFRAME_MINUTES[inst.timeframe]
+            count = int(months * 30 * 24 * 60 / step) + config.LOOKBACK_BARS
+            out[inst.name] = client.get_rates(inst.symbol, inst.timeframe, count)
+    finally:
+        client.shutdown()
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--source", choices=["synthetic", "csv", "mt5"], default="synthetic")
+    ap.add_argument("--dir", default="data")
+    ap.add_argument("--months", type=int, default=config.BACKTEST_MONTHS)
+    ap.add_argument("--no-plot", action="store_true")
+    a = ap.parse_args()
+    data = {"synthetic": lambda: synthetic_data(a.months), "csv": lambda: csv_data(a.dir),
+            "mt5": lambda: mt5_data(a.months)}[a.source]()
+    if not data:
+        raise SystemExit("No data loaded.")
+    trades, curve, halted = run_backtest(data)
+    print_report(trades, curve, halted, config.BACKTEST_START_EQUITY)
+    if not a.no_plot and len(curve):
+        save_plot(curve)
+
+
+if __name__ == "__main__":
+    main()

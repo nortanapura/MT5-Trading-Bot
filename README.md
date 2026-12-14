@@ -1,0 +1,56 @@
+# MT5 Trading Bot (EBC) — adapted from Ray Fu's "Claude trading bot" guide
+
+A Python bot that trades 5 markets on an **MT5 account at EBC**, using the three strategies from the guide.
+**Educational only. Not financial advice. Start on a DEMO account.**
+
+| EBC symbol | Market | Strategy | Candles | Stop |
+|---|---|---|---|---|
+| SPXUSD | S&P 500 | Mean reversion (20 SMA, ±1.5 SD) | 15 min | 1 ATR hard stop |
+| NASUSD | Nasdaq | Mean reversion (20 SMA, ±1.8 SD) | 15 min | 1 ATR hard stop |
+| BTCUSD | Bitcoin | Breakout of 20-bar high/low + volume ≥ 1.5× avg | 1 hour | 2 ATR, trailing |
+| XAUUSD | Gold | EMA50/EMA200 cross | 4 hour | 3 ATR, trailing |
+| XTIUSD | Oil | EMA50/EMA200 cross | 4 hour | 3 ATR, trailing |
+
+Risk rules: every trade is sized so a stop-out loses **1% of equity**; if SPXUSD and NASUSD are both long, no new BTCUSD long;
+if equity drops **10% from its peak**, all positions are closed and the bot halts until you review.
+
+## Important: it must run on Windows
+The `MetaTrader5` Python package only works on **Windows** with the MT5 desktop terminal installed and logged in
+(a Windows PC or a Windows VPS). Everything else (tests, backtest on CSV/synthetic data) runs anywhere.
+
+## Setup (Windows)
+1. Open an **EBC demo account** and install MT5 from EBC. Log in once in the terminal. In MT5: *Tools → Options → Expert Advisors → tick "Allow algorithmic trading"*. In *Market Watch*, confirm `SPXUSD, NASUSD, BTCUSD, XAUUSD, XTIUSD` exist (if yours show a suffix like `.r`, set `SYMBOL_SUFFIX`).
+2. Install Python 3.10+ then in this folder:
+   ```bash
+   pip install -r requirements.txt
+   ```
+3. Copy `.env.example` to `.env` and fill in login, password, server.
+4. Run the tests: `python -m pytest`
+5. Backtest: `python -m bot.backtest --source mt5` (pulls ~6 months from your terminal) — read the results critically.
+6. Run the bot on the demo account: `python -m bot.main`. Let it run **at least 2–4 weeks** and check `logs/trades.csv`.
+
+The bot refuses to run on a real account unless `.env` has `ALLOW_LIVE=YES_I_UNDERSTAND`.
+
+## Backtesting with your own data
+Put files like `data/SPXUSD.csv` with columns `time,open,high,low,close,tick_volume`, then
+`python -m bot.backtest --source csv --dir data`. `--source synthetic` uses random data just to prove the code runs.
+
+## How it differs from the guide (Alpaca → MT5/EBC)
+* **Lots, not shares.** Position size is converted using each symbol's tick size/value/contract size, rounded to the broker's lot step. If even the minimum lot would risk more than 2× the 1% budget, the trade is skipped.
+* **Stops live at the broker.** The 1% stop is sent with the order, so it protects you even if the bot or PC dies. Trailing stops only ever tighten.
+* **Stop vs "1 ATR = 1%".** The guide's sizing rule and its 2–3 ATR trailing stops conflict, so here the *initial* stop is `sl_atr` ATRs (see `config.py`) and size is set so hitting it costs 1% of equity.
+* **Notional cap (new).** ATR sizing in quiet markets can imply a position many times your equity; positions are capped at 3× equity (`MAX_NOTIONAL_X_EQUITY`), and skipped if they'd use over 50% of free margin.
+* **Spread filter (new).** CFD spreads vary; entries are skipped if spread > 25% of one ATR.
+* **Volume** is MT5 *tick volume* (price updates), not real traded volume — the breakout volume filter is only a proxy.
+* **Shorting** is allowed on all five (CFDs), unlike GLD/USO/SPY ETFs on Alpaca.
+* **Prices differ** from the ETFs (SPXUSD ≈ index points, XTIUSD = crude per barrel). All thresholds are ratio/ATR-based, so nothing is hard-coded to a price level.
+* **Market hours/rollover** are handled by MT5's own pre-trade check (`order_check`); closed-market orders are just rejected and retried on the next candle. Server time is broker time, not UTC.
+
+## Honest warnings
+* The guide's "$3k/month" is an anecdote; it publishes no verified results. Backtests (even good ones) don't guarantee anything.
+* Assuming 0.05% slippage per fill is *heavy* for 15-minute index trades (an ATR can be ~0.1–0.2% of price) — expect the mean-reversion strategies to look bad in backtests with that cost. Measure real EBC spreads and adjust `BACKTEST_SLIPPAGE`.
+* Test on demo for weeks. Never risk money you can't afford to lose.
+
+## Files
+`config.py` settings · `bot/main.py` live loop · `bot/mt5_client.py` MT5 connection/orders · `bot/strategies/` three strategies ·
+`bot/risk_manager.py` sizing/stops/filters · `bot/portfolio.py` state & CSV logs · `bot/backtest.py` · `tests/`
