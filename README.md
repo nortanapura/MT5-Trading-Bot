@@ -31,6 +31,11 @@ The `MetaTrader5` Python package only works on **Windows** with the MT5 desktop 
 
 The bot refuses to run on a real account unless `.env` has `ALLOW_LIVE=YES_I_UNDERSTAND`.
 
+## Results dashboard
+Open `dashboard/index.html` in any browser (double-click it), then drop in `logs/trades.csv`. It shows net P&L, win rate,
+profit factor, max drawdown, an equity curve, daily and per-instrument P&L, and a trade list. It runs entirely in your
+browser (no uploads). Set "Starting equity" to your demo balance; "Load sample data" shows what it looks like.
+
 ## Backtesting with your own data
 Put files like `data/SPXUSD.csv` with columns `time,open,high,low,close,tick_volume`, then
 `python -m bot.backtest --source csv --dir data`. `--source synthetic` uses random data just to prove the code runs.

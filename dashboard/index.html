@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MT5 Bot — Results Dashboard</title>
+<style>
+  :root{--bg:#f6f7f9;--card:#fff;--ink:#16191d;--mute:#6b7280;--line:#e5e7eb;--pos:#0a8f5b;--neg:#d23b3b;--accent:#2f6fed}
+  @media (prefers-color-scheme:dark){:root{--bg:#0f1215;--card:#171b20;--ink:#e8eaed;--mute:#8b93a1;--line:#272d35;--pos:#3ccf91;--neg:#ff6b6b;--accent:#6ea0ff}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  main{max-width:1100px;margin:0 auto;padding:24px 16px 60px}
+  h1{font-size:20px;margin:0 0 4px} .sub{color:var(--mute);margin-bottom:18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+  .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute);margin:0 0 10px;font-weight:600}
+  #drop{border:2px dashed var(--line);border-radius:10px;padding:28px;text-align:center;color:var(--mute);cursor:pointer}
+  #drop.over{border-color:var(--accent);color:var(--accent)}
+  button,label.btn{background:var(--accent);color:#fff;border:0;border-radius:6px;padding:7px 14px;font:inherit;cursor:pointer}
+  button.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+  input[type=number]{width:110px;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);font:inherit}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;justify-content:center}
+  .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:16px}
+  .tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+  .tile .k{color:var(--mute);font-size:12px} .tile .v{font-size:22px;font-weight:650;margin-top:2px;font-variant-numeric:tabular-nums}
+  .pos{color:var(--pos)} .neg{color:var(--neg)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px} @media(max-width:800px){.grid2{grid-template-columns:1fr}}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  th,td{padding:7px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+  th:first-child,td:first-child{text-align:left} th{color:var(--mute);font-weight:600;font-size:12px}
+  .scroll{overflow-x:auto;max-height:380px;overflow-y:auto}
+  svg{width:100%;height:auto;display:block} svg text{fill:var(--mute);font-size:11px}
+  .note{color:var(--mute);font-size:12px;margin-top:8px}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<main>
+  <h1>MT5 Bot — Results Dashboard</h1>
+  <div class="sub">Loads <code>logs/trades.csv</code> in your browser. Nothing is uploaded anywhere.</div>
+
+  <div id="drop" class="card">
+    <div><b>Drop trades.csv here</b> or choose the file</div>
+    <div class="row">
+      <label class="btn">Choose file<input id="file" type="file" accept=".csv,text/csv" hidden></label>
+      <button class="ghost" id="sample">Load sample data</button>
+      <span style="color:var(--mute)">Starting equity</span>
+      <input id="equity" type="number" value="10000" min="1" step="100">
+    </div>
+    <div id="err" class="neg" style="margin-top:10px"></div>
+  </div>
+
+  <div id="out" class="hidden">
+    <div class="tiles" id="tiles"></div>
+    <div class="card"><h2>Equity curve (starting equity + cumulative P&amp;L)</h2><div id="curve"></div></div>
+    <div class="grid2">
+      <div class="card"><h2>P&amp;L per day</h2><div id="daily"></div></div>
+      <div class="card"><h2>P&amp;L per instrument</h2><div id="inst"></div></div>
+    </div>
+    <div class="card"><h2>By instrument</h2><div class="scroll"><table id="byInst"></table></div></div>
+    <div class="card"><h2>Trades (newest first)</h2><div class="scroll"><table id="trades"></table></div>
+      <div class="note">P&amp;L comes from MT5 and includes commission and swap. Past results do not predict future results.</div></div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmt = (n, d = 2) => (n < 0 ? "-" : "") + Math.abs(n).toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d});
+const sgn = n => (n > 0 ? "+" : "") + fmt(n);
+const cls = n => n > 0 ? "pos" : n < 0 ? "neg" : "";
+
+function parseCSV(text) {
+  const lines = text.trim().split(/\r?\n/);
+  const head = lines.shift().split(",").map(s => s.trim().toLowerCase());
+  const need = ["timestamp", "instrument", "direction", "entry_price", "exit_price", "pnl", "position_size"];
+  const miss = need.filter(c => !head.includes(c));
+  if (miss.length) throw new Error("Missing column(s): " + miss.join(", ") + ". Is this the bot's trades.csv?");
+  return lines.filter(l => l.trim()).map(l => {
+    const c = l.split(","), r = Object.fromEntries(head.map((h, i) => [h, (c[i] || "").trim()]));
+    return {t: new Date(r.timestamp), name: r.instrument, dir: r.direction, entry: +r.entry_price,
+            exit: +r.exit_price, pnl: +r.pnl, size: +r.position_size};
+  }).filter(t => !isNaN(t.t) && !isNaN(t.pnl)).sort((a, b) => a.t - b.t);
+}
+
+function stats(ts) {
+  const wins = ts.filter(t => t.pnl > 0), losses = ts.filter(t => t.pnl <= 0);
+  const gw = wins.reduce((s, t) => s + t.pnl, 0), gl = Math.abs(losses.reduce((s, t) => s + t.pnl, 0));
+  return {n: ts.length, pnl: gw - gl, win: ts.length ? wins.length / ts.length : 0,
+          avgW: wins.length ? gw / wins.length : 0, avgL: losses.length ? -gl / losses.length : 0,
+          pf: gl ? gw / gl : (gw ? Infinity : 0)};
+}
+
+// ---------- tiny SVG chart helpers (no libraries) ----------
+function lineChart(el, pts, base) {   // pts: [{x:Date,y:number}]
+  const W = 900, H = 260, L = 60, R = 12, T = 10, B = 26;
+  const xs = pts.map(p => +p.x), ys = pts.map(p => p.y).concat(base);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs) || x0 + 1, y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const pad = (y1 - y0) * .08 || 1;
+  const X = v => L + (x1 === x0 ? .5 : (v - x0) / (x1 - x0)) * (W - L - R);
+  const Y = v => T + (1 - (v - (y0 - pad)) / (y1 - y0 + 2 * pad)) * (H - T - B);
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Equity curve">`;
+  for (let i = 0; i <= 4; i++) {
+    const v = y0 - pad + (y1 - y0 + 2 * pad) * i / 4;
+    s += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${fmt(v, 0)}</text>`;
+  }
+  s += `<line x1="${L}" x2="${W - R}" y1="${Y(base)}" y2="${Y(base)}" stroke="var(--mute)" stroke-dasharray="4 4"/>`;
+  s += `<path d="${pts.map((p, i) => (i ? "L" : "M") + X(+p.x).toFixed(1) + " " + Y(p.y).toFixed(1)).join(" ")}" fill="none" stroke="var(--accent)" stroke-width="2"/>`;
+  [0, .5, 1].forEach(f => { const d = new Date(x0 + (x1 - x0) * f);
+    s += `<text x="${L + f * (W - L - R)}" y="${H - 6}" text-anchor="${f ? (f === 1 ? "end" : "middle") : "start"}">${d.toISOString().slice(0, 10)}</text>`; });
+  el.innerHTML = s + "</svg>";
+}
+
+function barChart(el, items, horizontal) {   // items: [{label, v}]
+  const W = 440, rowH = 28, H = horizontal ? items.length * rowH + 10 : 230;
+  const max = Math.max(1, ...items.map(i => Math.abs(i.v)));
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img">`;
+  if (horizontal) {
+    const L = 80, mid = L + (W - L - 10) / 2, half = (W - L - 10) / 2 - 40;
+    s += `<line x1="${mid}" x2="${mid}" y1="0" y2="${H}" stroke="var(--line)"/>`;
+    items.forEach((it, i) => { const w = Math.abs(it.v) / max * half, y = 6 + i * rowH;
+      s += `<text x="${L - 8}" y="${y + 14}" text-anchor="end">${it.label}</text>
+        <rect x="${it.v >= 0 ? mid : mid - w}" y="${y}" width="${Math.max(w, 1)}" height="18" rx="2" fill="var(${it.v >= 0 ? "--pos" : "--neg"})"/>
+        <text x="${it.v >= 0 ? mid + w + 4 : mid - w - 4}" y="${y + 14}" text-anchor="${it.v >= 0 ? "start" : "end"}">${sgn(it.v)}</text>`; });
+  } else {
+    const T = 12, B = 22, base = T + (H - T - B) * max / (2 * max) , bw = Math.min(26, (W - 20) / items.length - 2);
+    s += `<line x1="0" x2="${W}" y1="${base}" y2="${base}" stroke="var(--line)"/>`;
+    items.forEach((it, i) => { const h = Math.abs(it.v) / max * (H - T - B) / 2, x = 10 + i * ((W - 20) / items.length);
+      s += `<rect x="${x}" y="${it.v >= 0 ? base - h : base}" width="${bw}" height="${Math.max(h, 1)}" fill="var(${it.v >= 0 ? "--pos" : "--neg"})"><title>${it.label}: ${sgn(it.v)}</title></rect>`; });
+    if (items.length) s += `<text x="10" y="${H - 6}">${items[0].label}</text><text x="${W - 10}" y="${H - 6}" text-anchor="end">${items[items.length - 1].label}</text>`;
+  }
+  el.innerHTML = s + "</svg>";
+}
+
+function render(ts, start) {
+  $("out").classList.remove("hidden");
+  const s = stats(ts);
+  let eq = start, peak = start, maxDD = 0, pts = [{x: ts[0].t, y: start}];
+  ts.forEach(t => { eq += t.pnl; peak = Math.max(peak, eq); maxDD = Math.min(maxDD, eq / peak - 1); pts.push({x: t.t, y: eq}); });
+  const best = ts.reduce((a, b) => b.pnl > a.pnl ? b : a), worst = ts.reduce((a, b) => b.pnl < a.pnl ? b : a);
+  const tile = (k, v, c = "") => `<div class="tile"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`;
+  $("tiles").innerHTML =
+    tile("Net P&L", sgn(s.pnl), cls(s.pnl)) + tile("Return", sgn(s.pnl / start * 100) + "%", cls(s.pnl)) +
+    tile("Equity", fmt(eq)) + tile("Trades", s.n) + tile("Win rate", fmt(s.win * 100, 1) + "%") +
+    tile("Profit factor", s.pf === Infinity ? "∞" : fmt(s.pf)) + tile("Avg win", sgn(s.avgW), "pos") +
+    tile("Avg loss", sgn(s.avgL), "neg") + tile("Max drawdown", fmt(maxDD * 100, 1) + "%", maxDD < -.1 ? "neg" : "") +
+    tile("Best trade", sgn(best.pnl), "pos") + tile("Worst trade", sgn(worst.pnl), "neg");
+  lineChart($("curve"), pts, start);
+
+  const byDay = {};
+  ts.forEach(t => { const d = t.t.toISOString().slice(0, 10); byDay[d] = (byDay[d] || 0) + t.pnl; });
+  barChart($("daily"), Object.entries(byDay).slice(-30).map(([label, v]) => ({label: label.slice(5), v})), false);
+
+  const names = [...new Set(ts.map(t => t.name))].sort();
+  barChart($("inst"), names.map(n => ({label: n, v: stats(ts.filter(t => t.name === n)).pnl})), true);
+  $("byInst").innerHTML = "<tr><th>Instrument</th><th>Trades</th><th>Win %</th><th>Avg win</th><th>Avg loss</th><th>Profit factor</th><th>Net P&amp;L</th></tr>" +
+    names.map(n => { const q = stats(ts.filter(t => t.name === n));
+      return `<tr><td>${n}</td><td>${q.n}</td><td>${fmt(q.win * 100, 1)}</td><td class="pos">${sgn(q.avgW)}</td><td class="neg">${sgn(q.avgL)}</td><td>${q.pf === Infinity ? "∞" : fmt(q.pf)}</td><td class="${cls(q.pnl)}">${sgn(q.pnl)}</td></tr>`; }).join("");
+  $("trades").innerHTML = "<tr><th>Closed (UTC)</th><th>Instrument</th><th>Side</th><th>Entry</th><th>Exit</th><th>Lots</th><th>P&amp;L</th></tr>" +
+    ts.slice().reverse().slice(0, 200).map(t => `<tr><td>${t.t.toISOString().slice(0, 16).replace("T", " ")}</td><td>${t.name}</td><td>${t.dir}</td><td>${fmt(t.entry)}</td><td>${fmt(t.exit)}</td><td>${t.size}</td><td class="${cls(t.pnl)}">${sgn(t.pnl)}</td></tr>`).join("");
+}
+
+function load(text) {
+  $("err").textContent = "";
+  try {
+    const ts = parseCSV(text);
+    if (!ts.length) throw new Error("No trades found in this file yet.");
+    render(ts, Math.max(1, +$("equity").value || 10000));
+  } catch (e) { $("err").textContent = e.message; $("out").classList.add("hidden"); }
+}
+
+$("file").onchange = e => e.target.files[0] && e.target.files[0].text().then(load);
+const drop = $("drop");
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0]?.text().then(load); };
+$("sample").onclick = () => {
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const names = ["SPXUSD", "NASUSD", "BTCUSD", "XAUUSD", "XTIUSD"], rows = ["timestamp,instrument,direction,entry_price,exit_price,pnl,position_size"];
+  for (let i = 0; i < 80; i++) {
+    const n = names[Math.floor(rnd() * 5)], win = rnd() < .45, pnl = win ? 40 + rnd() * 140 : -(40 + rnd() * 60);
+    const t = new Date(Date.UTC(2026, 10, 1) + i * 8 * 3600e3).toISOString();
+    rows.push([t, n, rnd() < .5 ? "long" : "short", (1000 + rnd() * 100).toFixed(2), (1000 + rnd() * 100).toFixed(2), pnl.toFixed(2), (0.1 + rnd()).toFixed(2)].join(","));
+  }
+  load(rows.join("\n"));
+};
+$("equity").onchange = () => {};
+</script>
+</body>
+</html>
