@@ -262,6 +262,7 @@ def main():
     ap.add_argument("--dir", default="data")
     ap.add_argument("--months", type=int, default=config.BACKTEST_MONTHS)
     ap.add_argument("--no-plot", action="store_true")
+    ap.add_argument("--log-ledger", action="store_true", help="record results in memory/ledger.db")
     a = ap.parse_args()
     data = {"synthetic": lambda: synthetic_data(a.months), "csv": lambda: csv_data(a.dir),
             "mt5": lambda: mt5_data(a.months)}[a.source]()
@@ -269,6 +270,12 @@ def main():
         raise SystemExit("No data loaded.")
     trades, curve, halted = run_backtest(data)
     print_report(trades, curve, halted, config.BACKTEST_START_EQUITY)
+    if a.log_ledger:
+        from bot import ledger
+        db = ledger.connect()
+        ledger.log_backtest_to_ledger(db, [i for i in config.INSTRUMENTS if i.name in data], data,
+                                      summarize(trades, curve, config.BACKTEST_START_EQUITY))
+        print(f"Logged to ledger. Total backtest attempts so far: {ledger.total_variations(db)}")
     if not a.no_plot and len(curve):
         save_plot(curve)
 

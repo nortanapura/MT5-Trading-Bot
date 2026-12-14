@@ -36,6 +36,21 @@ Open `dashboard/index.html` in any browser (double-click it), then drop in `logs
 profit factor, max drawdown, an equity curve, daily and per-instrument P&L, and a trade list. It runs entirely in your
 browser (no uploads). Set "Starting equity" to your demo balance; "Load sample data" shows what it looks like.
 
+## Hypothesis ledger (the team's memory — Step 7 of the research-loop guide)
+`bot/ledger.py` keeps `memory/ledger.db` (SQLite): every idea tested, the market regime, backtest / sealed-test / paper
+results, status (`untested, failed, passed_backtest_only, passed_paper, paused, retired`) and lessons learned.
+```bash
+python -m bot.ledger seed                                   # add the 5 current strategies
+python -m bot.backtest --source mt5 --log-ledger            # every backtest is logged and counted as an attempt
+python -m bot.ledger check "buy BTC after red days" --market BTCUSD   # research agents run this BEFORE proposing ideas
+python -m bot.ledger lesson 3 "Fails when the market is choppy"       # the Critic writes lessons back
+python -m bot.ledger review --trades logs/trades.csv        # paper results from the live log (status stays a human call)
+python -m bot.ledger variations                             # total attempts, for the Deflated Sharpe Ratio
+```
+Backtests auto-tag a regime (trending up/down, choppy, high volatility) and apply the guide's thresholds
+(negative Sharpe or drawdown worse than 15% → `failed`). Promotion to `passed_paper` is always done by you.
+Agents (or Claude Code subagents) should call `bot.ledger` functions (`search`, `previously_failed`, `add_lesson`, ...) directly.
+
 ## Backtesting with your own data
 Put files like `data/SPXUSD.csv` with columns `time,open,high,low,close,tick_volume`, then
 `python -m bot.backtest --source csv --dir data`. `--source synthetic` uses random data just to prove the code runs.
