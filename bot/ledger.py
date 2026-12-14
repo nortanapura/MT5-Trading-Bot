@@ -186,6 +186,20 @@ def log_backtest_to_ledger(db, instruments, data: dict, summary: pd.DataFrame) -
                         status=None if keep else ("passed_backtest_only" if ok else "failed"))
 
 
+MAX_REVISIONS = 5
+
+
+def revision_count(db, market: str, strategy_file: str) -> int:
+    """How many different parameter sets of this strategy on this market have been tried (each is a 'revision')."""
+    return db.execute("SELECT COUNT(*) n FROM hypotheses WHERE market=? AND strategy_file=? AND variations_tried>0",
+                      (market, strategy_file)).fetchone()["n"]
+
+
+def version_exists(db, market: str, strategy_file: str, version: str) -> bool:
+    return db.execute("SELECT 1 FROM hypotheses WHERE market=? AND strategy_file=? AND strategy_version=?",
+                      (market, strategy_file, version)).fetchone() is not None
+
+
 def sealed_already_used(db, market: str, strategy_file: str) -> bool:
     """The sealed test is a ONE-LOOK exam: any earlier sealed result for this market+strategy file counts,
     even for a different parameter set (otherwise you could tune on the sealed data)."""

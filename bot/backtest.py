@@ -9,6 +9,7 @@ Simplifications (be aware): P&L is in "price x units" (assumes USD-quoted CFDs, 
 no commission), stops are checked against candle high/low, and a stop that gaps is filled at the open.
 """
 import argparse
+import json
 import os
 from dataclasses import dataclass
 
@@ -299,6 +300,10 @@ def main():
     ap.add_argument("--log-ledger", action="store_true", help="record results in memory/ledger.db")
     ap.add_argument("--sealed", action="store_true",
                     help="run the ONE-TIME sealed final test (always logged to the ledger)")
+    ap.add_argument("--walkforward", action="store_true", help="also run 5 consecutive walk-forward windows")
+    ap.add_argument("--stress", action="store_true", help="also run the 2x-cost stress test on the 5 worst periods")
+    ap.add_argument("--no-prediction", action="store_true", help="skip the written-prediction requirement")
+    ap.add_argument("--force-revision", action="store_true", help="allow more than 5 parameter revisions per idea")
     ap.add_argument("--force-sealed", action="store_true",
                     help="re-run a sealed test that was already used (your result is then contaminated)")
     a = ap.parse_args()
@@ -328,12 +333,50 @@ def main():
         print("\nSealed verdicts:", verdicts)
         print(f"(a strategy needs >= {ledger.MIN_SEALED_TRADES} sealed trades, Sharpe > 0 and drawdown within 15% to pass)")
     else:
+        from bot import prediction
+        if db:   # recorded runs must follow the rules: a written prediction first, and a cap on revisions
+            if not a.no_prediction:
+                missing = [i.name for i in insts if prediction.load(i.name) is None]
+                if missing:
+                    raise SystemExit("Write your prediction BEFORE backtesting (it can't be edited later). Missing: "
+                                     f"{', '.join(missing)}\n  e.g. python -m bot.prediction create {missing[0]} "
+                                     "--win-rate 45 --profit-factor 1.3 --max-dd 10 --why \"your reason\"\n"
+                                     "(or pass --no-prediction to skip this rule)")
+            for i in insts:
+                f, v = f"bot/strategies/{i.strategy}.py", json.dumps(i.params, sort_keys=True)
+                if (not ledger.version_exists(db, i.name, f, v) and not a.force_revision
+                        and ledger.revision_count(db, i.name, f) >= ledger.MAX_REVISIONS):
+                    raise SystemExit(f"{i.name}: already {ledger.MAX_REVISIONS} parameter revisions of this idea. "
+                                     "Endless tweaking = overfitting. Retire it or use --force-revision.")
         print("=== DEVELOPMENT RUN (first 75% of data; final 25% stays sealed) ===")
         trades, curve, halted = run_backtest(dev)
         n_trials = (ledger.total_variations(db) + len(insts)) if db else 1
-        print_report(trades, curve, halted, start_eq, n_trials)
+        table = print_report(trades, curve, halted, start_eq, n_trials)
+        for i in insts:
+            pred = prediction.load(i.name)
+            row = table[table["instrument"] == i.name]
+            if pred and not row.empty:
+                print(f"PREDICTION vs RESULT {i.name}: " + "; ".join(prediction.compare(pred, row.iloc[0].to_dict())))
+        extra = []
+        if a.walkforward or a.stress:
+            from bot import validation
+            if a.walkforward:
+                wf = validation.walk_forward(dev)
+                validation.print_walk_forward(wf)
+                extra.append(f"Walk-forward: {wf['profitable']}/{len(wf['folds'])} windows profitable -> "
+                             f"{'PASS' if wf['passed'] else 'FAIL'}")
+            if a.stress:
+                st = validation.stress_test(dev)
+                validation.print_stress(st)
+                extra.append(f"Stress x{st['cost_mult']:g} costs: {'SURVIVED' if st['survived'] else 'FAILED'}")
         if db:
             ledger.log_backtest_to_ledger(db, insts, dev, summarize(trades, curve, start_eq, n_trials))
+            for i in insts:
+                row = db.execute("SELECT id FROM hypotheses WHERE market=? AND strategy_file=? AND strategy_version=?",
+                                 (i.name, f"bot/strategies/{i.strategy}.py",
+                                  json.dumps(i.params, sort_keys=True))).fetchone()
+                for line in extra:
+                    ledger.add_lesson(db, row["id"], line)
             print(f"Logged to ledger. Total backtest attempts so far: {ledger.total_variations(db)}")
     if not a.no_plot and len(curve):
         save_plot(curve)

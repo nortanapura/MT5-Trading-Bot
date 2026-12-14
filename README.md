@@ -57,6 +57,20 @@ The backtester applies the same daily-loss, drawdown and position-count limits (
   (`--log-ledger` counts them). Rule of thumb: 0.95 or more is convincing, below 0.5 is probably luck. Shown as `NaN` when there are
   too few days or the maths is undefined. It uses a simplification: only the trial *count* is stored, not every trial's Sharpe.
 
+## Trying to break a strategy (rest of Step 4)
+* **Prediction first.** `python -m bot.prediction create XAUUSD --win-rate 40 --profit-factor 1.3 --max-dd 10 --why "..."` writes `backtests/XAUUSD-trend_following-prediction.md`.
+  It can't be overwritten. `--log-ledger` backtests refuse to run without one (`--no-prediction` skips the rule), and each run prints prediction versus result.
+* **Revision cap.** After 5 different parameter sets of the same strategy on the same market, further recorded runs are refused (`--force-revision` overrides).
+* **Walk-forward** (`--walkforward`): runs the fixed-parameter strategies over 5 consecutive windows of the development data. Needs 60%+ profitable windows and no breaker halt.
+  (The bot has no parameter optimiser, so this is a consistency check rather than train-then-test.)
+* **Stress test** (`--stress`): costs doubled over the whole period and over the 5 most violent two-week windows. Survives if Sharpe stays positive and no window draws down past 12%.
+* Results are stored as lessons in the ledger.
+
+## Research team (Claude Code subagents)
+`.claude/agents/` defines **price-analyst, fundamentals-reader, macro-watcher, skeptic, breaker**. Weekly cycle: the three analysts each write up to 3 ideas to
+`research/<ROLE>-<date>.md` (after checking the ledger), the skeptic rates each *test / rework / drop*, you write predictions for the *test* ones, the breaker runs the validations,
+and you decide on the one-time sealed test. Then run `python -m bot.critic` on Sundays and the loop repeats. `CLAUDE.md` tells agents what they must never touch.
+
 ## Hypothesis ledger (the team's memory — Step 7 of the research-loop guide)
 `bot/ledger.py` keeps `memory/ledger.db` (SQLite): every idea tested, the market regime, backtest / sealed-test / paper
 results, status (`untested, failed, passed_backtest_only, passed_paper, paused, retired`) and lessons learned.
