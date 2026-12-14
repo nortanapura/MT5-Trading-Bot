@@ -1,4 +1,5 @@
 """All settings in one place. Edit this file to change the bot's behaviour."""
+import json
 import os
 from dataclasses import dataclass, field
 
@@ -19,7 +20,22 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 # ---------------------------------------------------------------- risk rules
 RISK_PER_TRADE = 0.01          # a stopped-out trade loses ~1% of equity
 ATR_PERIOD = 14
-MAX_DRAWDOWN = 0.10            # circuit breaker: close all & halt if equity falls 10% from peak
+
+
+def load_risk(path: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "risk.json")) -> dict:
+    """Hard limits enforced in code by bot/kill_switch.py. Edit risk.json, not this file."""
+    risk = {"max_daily_loss_pct": 2.0, "max_drawdown_pct": 8.0, "max_position_pct": 0.10, "max_open_positions": 5}
+    if os.path.exists(path):
+        with open(path) as f:
+            risk.update(json.load(f))
+    for k, v in risk.items():
+        if not isinstance(v, (int, float)) or v <= 0:
+            raise ValueError(f"risk.json: {k} must be a positive number, got {v!r}")
+    return risk
+
+
+RISK = load_risk()
+MAX_DRAWDOWN = RISK["max_drawdown_pct"] / 100   # circuit breaker: close all & halt this far below peak equity
 # Safety cap: a position's notional value may not exceed this multiple of equity.
 # (ATR sizing alone can create huge positions in quiet markets on a leveraged CFD account.)
 MAX_NOTIONAL_X_EQUITY = 3.0

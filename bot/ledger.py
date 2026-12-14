@@ -186,6 +186,42 @@ def log_backtest_to_ledger(db, instruments, data: dict, summary: pd.DataFrame) -
                         status=None if keep else ("passed_backtest_only" if ok else "failed"))
 
 
+def sealed_already_used(db, market: str, strategy_file: str) -> bool:
+    """The sealed test is a ONE-LOOK exam: any earlier sealed result for this market+strategy file counts,
+    even for a different parameter set (otherwise you could tune on the sealed data)."""
+    return db.execute("SELECT 1 FROM hypotheses WHERE market=? AND strategy_file=? AND sealed_result IS NOT NULL",
+                      (market, strategy_file)).fetchone() is not None
+
+
+MIN_SEALED_TRADES = 5
+
+
+def log_sealed_to_ledger(db, instruments, summary: pd.DataFrame) -> dict:
+    """Store sealed-test results. Pass -> lesson only; fail -> status 'failed'; too few trades -> inconclusive."""
+    verdicts = {}
+    for inst in instruments:
+        rows = summary[summary["instrument"] == inst.name]
+        res = {"trades": 0} if rows.empty else {k: (None if pd.isna(v) else v)
+                                                for k, v in rows.iloc[0].to_dict().items() if k != "instrument"}
+        file, version = f"bot/strategies/{inst.strategy}.py", json.dumps(inst.params, sort_keys=True)
+        row = db.execute("SELECT id FROM hypotheses WHERE market=? AND strategy_file=? AND strategy_version=?",
+                         (inst.name, file, version)).fetchone()
+        hid = row["id"] if row else add(db, f"{inst.strategy} on {inst.name} {inst.timeframe}", inst.name,
+                                        "sealed test", file, version)
+        if res.get("trades", 0) < MIN_SEALED_TRADES:
+            verdict = "inconclusive"
+        elif (res.get("sharpe") or 0) > 0 and (res.get("max_dd_%") or 0) >= -15:
+            verdict = "passed"
+        else:
+            verdict = "failed"
+        record_sealed(db, hid, {**res, "verdict": verdict})
+        if verdict == "failed":
+            set_status(db, hid, "failed")
+        add_lesson(db, hid, f"Sealed test {verdict} ({res.get('trades', 0)} trades, sharpe={res.get('sharpe')})")
+        verdicts[inst.name] = verdict
+    return verdicts
+
+
 def review_paper(db, trades_csv: str) -> list:
     """Summarise logs/trades.csv per instrument into each matching hypothesis' paper_result.
     Status is NOT changed automatically: promotion to passed_paper is a human decision."""

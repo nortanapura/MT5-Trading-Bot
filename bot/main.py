@@ -4,7 +4,7 @@ import time
 from datetime import datetime, timezone
 
 import config
-from bot import notifier, risk_manager
+from bot import kill_switch, notifier, risk_manager
 from bot.indicators import atr
 from bot.mt5_client import MT5Client
 from bot.portfolio import Portfolio
@@ -20,6 +20,7 @@ class Bot:
         self.strategies = {i.name: make_strategy(i.strategy, i.params) for i in config.INSTRUMENTS}
         self.last_bar = {}          # instrument name -> time of last candle we processed
         self.last_summary_hour = None
+        self.block_notices = set()   # (date, kind) so a kill-switch block is announced once a day
 
     # ------------------------------------------------------------------ helpers
     def directions(self) -> dict:
@@ -81,7 +82,22 @@ class Bot:
             self.sync_closed_trades()
             self.try_enter(inst, strat, sig, atr_val, equity)
 
+    def kill_switch_allows(self, name: str, equity: float, margin=None) -> bool:
+        d = kill_switch.check_order(equity=equity, peak_equity=self.portfolio.peak,
+                                    day_start_equity=self.portfolio.state["day_start_equity"],
+                                    open_positions=len(self.client.positions()), margin=margin,
+                                    halted=self.portfolio.halted)
+        if not d.allowed:
+            log.warning("KILL SWITCH blocked %s: %s", name, d.reason)
+            key = (datetime.now(timezone.utc).date(), d.reason.split()[0])
+            if key not in self.block_notices:
+                self.block_notices.add(key)
+                notifier.send(f"KILL SWITCH: new entries blocked ({d.reason})")
+        return d.allowed
+
     def try_enter(self, inst, strat, sig, atr_val: float, equity: float) -> None:
+        if not self.kill_switch_allows(inst.name, equity):      # cheap early check (limits that need no margin)
+            return
         if risk_manager.correlation_blocked(inst.name, sig.enter, self.directions()):
             log.info("%s long blocked by correlation filter", inst.name)
             return
@@ -98,8 +114,11 @@ class Bot:
         if lots <= 0:
             log.warning("%s: position size would be 0 (min lot too large for 1%% risk), skipping", inst.name)
             return
-        if not self.client.margin_ok(inst.symbol, sig.enter, lots, price):
+        margin = self.client.margin_for(inst.symbol, sig.enter, lots, price)
+        if margin is None or margin > self.client.free_margin() * config.MARGIN_USE_LIMIT:
             log.warning("%s: not enough free margin for %.2f lots, skipping", inst.name, lots)
+            return
+        if not self.kill_switch_allows(inst.name, equity, margin):
             return
         res = self.client.open(inst.symbol, sig.enter, lots, sl, sig.reason)
         if res:

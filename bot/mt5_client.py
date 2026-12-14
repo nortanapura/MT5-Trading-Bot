@@ -139,10 +139,10 @@ class MT5Client:
                "sl": round(new_sl, info.digits), "tp": pos.tp}
         return self._send(req)
 
-    def margin_ok(self, symbol: str, direction: str, lots: float, price: float) -> bool:
+    def margin_for(self, symbol: str, direction: str, lots: float, price: float) -> Optional[float]:
+        """Margin (account currency) this position would need, or None if MT5 can't say."""
         kind = mt5.ORDER_TYPE_BUY if direction == "long" else mt5.ORDER_TYPE_SELL
-        margin = mt5.order_calc_margin(kind, symbol, lots, price)
-        return margin is not None and margin <= self.free_margin() * config.MARGIN_USE_LIMIT
+        return mt5.order_calc_margin(kind, symbol, lots, price)
 
     # ------------------------------------------------------------------ history
     def closed_trade(self, position_ticket: int):

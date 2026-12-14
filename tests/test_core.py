@@ -80,8 +80,8 @@ def test_correlation_filter():
 
 
 def test_circuit_breaker():
-    assert risk_manager.breaker_tripped(8900, 10000)
-    assert not risk_manager.breaker_tripped(9100, 10000)
+    assert risk_manager.breaker_tripped(9100, 10000)
+    assert not risk_manager.breaker_tripped(9300, 10000)
 
 
 def test_backtest_runs_and_losses_capped_near_one_percent():

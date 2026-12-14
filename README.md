@@ -12,7 +12,7 @@ A Python bot that trades 5 markets on an **MT5 account at EBC**, using the three
 | XTIUSD | Oil | EMA50/EMA200 cross | 4 hour | 3 ATR, trailing |
 
 Risk rules: every trade is sized so a stop-out loses **1% of equity**; if SPXUSD and NASUSD are both long, no new BTCUSD long;
-if equity drops **10% from its peak**, all positions are closed and the bot halts until you review.
+if equity drops **8% from its peak** (`risk.json`), all positions are closed and the bot halts until you review.
 
 ## Important: it must run on Windows
 The `MetaTrader5` Python package only works on **Windows** with the MT5 desktop terminal installed and logged in
@@ -35,6 +35,27 @@ The bot refuses to run on a real account unless `.env` has `ALLOW_LIVE=YES_I_UND
 Open `dashboard/index.html` in any browser (double-click it), then drop in `logs/trades.csv`. It shows net P&L, win rate,
 profit factor, max drawdown, an equity curve, daily and per-instrument P&L, and a trade list. It runs entirely in your
 browser (no uploads). Set "Starting equity" to your demo balance; "Load sample data" shows what it looks like.
+
+## Kill switch (`risk.json`, enforced in code)
+Every new entry must pass `bot/kill_switch.py` before an order is sent. Limits live in `risk.json` (no strategy or AI agent can override them):
+| Setting | Default | Meaning |
+|---|---|---|
+| `max_daily_loss_pct` | 2.0 | no new trades for the rest of the UTC day once equity is 2% below the day's start |
+| `max_drawdown_pct` | 8.0 | no new trades, and the main loop closes everything and halts, 8% below peak equity |
+| `max_position_pct` | 0.10 | one position may use at most 10% of equity as **margin** (the CFD equivalent of the guide's position-size limit) |
+| `max_open_positions` | 5 | never hold more than 5 bot positions |
+Closing trades and tightening stops are never blocked. Blocks are logged and sent to Telegram once a day. These are example values, not advice.
+The backtester applies the same daily-loss, drawdown and position-count limits (margin is unknown there).
+
+## Sealed test and Deflated Sharpe
+* **Sealed final test.** `python -m bot.backtest ...` only ever trades the first 75% of each market's history. The final 25% is sealed.
+  When you are done tuning, run `python -m bot.backtest --source mt5 --sealed` **once**: it records a verdict in the ledger
+  (`passed`: 5+ trades, Sharpe > 0, drawdown within 15%; `failed` marks the strategy failed; under 5 trades is `inconclusive`).
+  A second sealed run for the same market and strategy is refused (`--force-sealed` overrides, but then the result is contaminated).
+  Use `--months 12` or more so the sealed slice holds enough trades.
+* **Deflated Sharpe Ratio (`dsr` column).** The probability the Sharpe is real after accounting for every backtest attempt in the ledger
+  (`--log-ledger` counts them). Rule of thumb: 0.95 or more is convincing, below 0.5 is probably luck. Shown as `NaN` when there are
+  too few days or the maths is undefined. It uses a simplification: only the trial *count* is stored, not every trial's Sharpe.
 
 ## Hypothesis ledger (the team's memory — Step 7 of the research-loop guide)
 `bot/ledger.py` keeps `memory/ledger.db` (SQLite): every idea tested, the market regime, backtest / sealed-test / paper
