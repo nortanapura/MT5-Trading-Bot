@@ -7,3 +7,4 @@ state.json
 backtest_results.png
 data/*.csv
 memory/ledger.db
+journal/

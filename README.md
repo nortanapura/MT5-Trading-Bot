@@ -51,6 +51,17 @@ Backtests auto-tag a regime (trending up/down, choppy, high volatility) and appl
 (negative Sharpe or drawdown worse than 15% → `failed`). Promotion to `passed_paper` is always done by you.
 Agents (or Claude Code subagents) should call `bot.ledger` functions (`search`, `previously_failed`, `add_lesson`, ...) directly.
 
+## Weekly Critic (Step 6)
+`python -m bot.critic` reviews the last 7 days of `logs/trades.csv` and writes `journal/review-YYYY-MM-DD.md`. Per instrument it shows
+net P&L in **R** (1R = 1% of equity), win rate, profit factor and worst loss, and compares them with the backtest stored in the ledger.
+It recommends **pause** if a week loses 3R or more, a single loss is worse than -1.5R (the stop didn't hold), or the win rate is 25+ points below
+the backtest (8+ trades). Under 3 trades it gives no verdict. Lessons are written to the ledger; `--apply-pauses` also sets those strategies to `paused`
+there. It does **not** stop the bot: to actually pause a market, remove it from `INSTRUMENTS` in `config.py` and restart.
+Use `--equity <your balance>` for accurate R values. Schedule it for Sundays (Windows, run once in a terminal):
+```bash
+schtasks /Create /TN "BotCritic" /SC WEEKLY /D SUN /ST 20:00 /TR "cmd /c cd /d C:\path\to\MT5-Trading-Bot && python -m bot.critic --equity 10000"
+```
+
 ## Backtesting with your own data
 Put files like `data/SPXUSD.csv` with columns `time,open,high,low,close,tick_volume`, then
 `python -m bot.backtest --source csv --dir data`. `--source synthetic` uses random data just to prove the code runs.
