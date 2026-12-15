@@ -1,6 +1,7 @@
 """Optional Telegram messages. Silently does nothing if no token is configured.
 
 Test your setup with:   python -m bot.notifier
+Find your chat id with: python -m bot.notifier --find-id
 """
 import logging
 
@@ -45,7 +46,37 @@ def diagnose() -> str:
     return "OK"
 
 
+def find_chat_ids() -> None:
+    """Print the chat ids of people who have messaged your bot (so you can copy the right one into .env)."""
+    if not config.TELEGRAM_BOT_TOKEN:
+        raise SystemExit("PROBLEM: TELEGRAM_BOT_TOKEN is empty in .env")
+    try:
+        r = requests.get(f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/getUpdates", timeout=10)
+        data = r.json()
+    except (requests.RequestException, ValueError) as e:
+        raise SystemExit(f"Could not ask Telegram ({type(e).__name__}). Check your internet connection.")
+    if not data.get("ok"):
+        raise SystemExit(f"Telegram says: {data.get('description')}")
+    seen = {}
+    for u in data.get("result", []):
+        msg = u.get("message") or u.get("channel_post") or {}
+        chat = msg.get("chat")
+        if chat:
+            seen[chat["id"]] = chat.get("first_name") or chat.get("title") or chat.get("username") or "?"
+    if not seen:
+        raise SystemExit("No messages found. Open YOUR bot in Telegram (search its username), press Start, "
+                         "send it 'hello', then run this again.")
+    print("Chats that have messaged your bot:")
+    for cid, name in seen.items():
+        print(f"  TELEGRAM_CHAT_ID={cid}   ({name})")
+    print("Copy the line for yourself into .env, then run: python -m bot.notifier")
+
+
 def main() -> None:
+    import sys
+    if "--find-id" in sys.argv:
+        find_chat_ids()
+        return
     logging.basicConfig(level=logging.WARNING, format="%(message)s")
     problem = diagnose()
     if problem != "OK":
@@ -55,6 +86,7 @@ def main() -> None:
     else:
         print("Not sent. Common reasons:\n"
               " - 'chat not found': you have not pressed Start in your bot's chat yet, or the chat id is wrong\n"
+              "     -> run:  python -m bot.notifier --find-id\n"
               " - 'Unauthorized': the token is wrong or was revoked\n"
               " - 'could not reach': no internet, or a firewall/VPN is blocking api.telegram.org")
 

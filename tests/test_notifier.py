@@ -63,3 +63,16 @@ def test_diagnose(monkeypatch):
     assert "number" in notifier.diagnose()
     monkeypatch.setattr(config, "TELEGRAM_CHAT_ID", "42")
     assert notifier.diagnose() == "OK"
+
+
+def test_find_chat_ids(configured, monkeypatch, capsys):
+    body = {"ok": True, "result": [{"message": {"chat": {"id": 987, "first_name": "Nor"}}}]}
+    monkeypatch.setattr(requests, "get", lambda *a, **k: FakeResp(200, body))
+    notifier.find_chat_ids()
+    assert "TELEGRAM_CHAT_ID=987" in capsys.readouterr().out
+
+
+def test_find_chat_ids_when_nobody_messaged(configured, monkeypatch):
+    monkeypatch.setattr(requests, "get", lambda *a, **k: FakeResp(200, {"ok": True, "result": []}))
+    with pytest.raises(SystemExit, match="press Start"):
+        notifier.find_chat_ids()
