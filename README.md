@@ -191,6 +191,7 @@ you decide on the one-time `--sealed` test → paper trade on demo → Critic re
 | Orders rejected / nothing trades | Enable *Allow algorithmic trading* in MT5 and the toolbar button; the market may be closed; read the log for `order_check rejected` or `KILL SWITCH` lines |
 | "Write your prediction BEFORE backtesting" | Create one with `python -m bot.prediction create ...` (or `--no-prediction` for a throwaway run) |
 | "Sealed data already used" | By design: the sealed test is one look per strategy and market |
+| No Telegram messages | Run `python -m bot.notifier`: it checks your `.env` values and prints the exact reason Telegram gave (e.g. `chat not found` = press Start in your bot's chat first) |
 | Bot says it is HALTED | The drawdown breaker fired. Review, then delete `state.json` |
 
 ## 12. Files
